@@ -33,6 +33,11 @@ This plugin quickly generates sine (SIN) and cosine (COS) differential coils for
 
 ## 安装指南 / Installation
 
+> **PCM 安装包 / PCM package**：可直接下载 `inductive-encoder-coil-1.0.0-pcm.zip`，在 KiCad 11 中打开 **插件与内容管理器（PCM）→ 从文件安装（Install from file）** 选择该压缩包完成安装。
+> Download `inductive-encoder-coil-1.0.0-pcm.zip` and use **Plugin and Content Manager → Install from file** in KiCad 11.
+
+也可以手动安装 / Or install manually:
+
 1. 将本插件文件夹（`inductive_encoder_coil`）复制到 KiCad 11 的第三方插件目录：
    - **Windows**: `%APPDATA%\kicad\11.0\3rdparty\plugins\`
    - **Linux/macOS**: `~/.local/share/kicad/11.0/3rdparty/plugins/`
