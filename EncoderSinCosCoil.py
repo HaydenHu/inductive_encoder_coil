@@ -1,192 +1,211 @@
-import pcbnew
+"""Generate SIN/COS differential inductive encoder coils via the KiCad 11 IPC API.
+
+Legacy SWIG ``pcbnew`` calls are gone in KiCad 11; all board items are built as
+``kipy`` protobuf wrappers and sent to the running editor in one batch.
+"""
+
+from __future__ import annotations
+
 import math
+import uuid
 
-def generate_coils(board, p):
-    # 网络
-    net_sin = board.FindNet("COIL_SIN")
-    if not net_sin:
-        net_sin = pcbnew.NETINFO_ITEM(board, "COIL_SIN")
-        board.Add(net_sin)
+from kipy import board_types as bty
+from kipy.geometry import Vector2
+from kipy.proto.board import board_types_pb2
+from kipy.proto.common.types import base_types_pb2, enums_pb2
 
-    net_cos = board.FindNet("COIL_COS")
-    if not net_cos:
-        net_cos = pcbnew.NETINFO_ITEM(board, "COIL_COS")
-        board.Add(net_cos)
+NM_PER_MM = 1_000_000
 
-    # 分组
-    g_sin = pcbnew.PCB_GROUP(board)
-    g_sin.SetName("COIL_SIN")
-    board.Add(g_sin)
+NET_SIN = "COIL_SIN"
+NET_COS = "COIL_COS"
+GROUP_SIN = "COIL_SIN"
+GROUP_COS = "COIL_COS"
 
-    g_cos = pcbnew.PCB_GROUP(board)
-    g_cos.SetName("COIL_COS")
-    board.Add(g_cos)
+F_CU = bty.BoardLayer.BL_F_Cu
+B_CU = bty.BoardLayer.BL_B_Cu
 
-    # 绘制一段
-    def draw_seg(net, group, layer, st_rad, ed_rad, phase):
-        # 检查是否使用贝塞尔曲线
-        if p.get("USE_BEZIER", False):
-            # 使用贝塞尔曲线
-            # 计算4个控制点（三次贝塞尔曲线）
-            control_points = []
-            for i in range(4):
-                t = st_rad + (ed_rad - st_rad) * i / 3
-                w = t * p["PERIODS"] + phase
-                r = p["R_MID"] + p["AMPL"] * math.sin(w)
-                x = r * math.cos(t)
-                y = r * math.sin(t)
-                control_points.append((x, y))
-            
-            # 创建贝塞尔曲线
-            bezier = pcbnew.PCB_SHAPE(board)
-            bezier.SetShape(pcbnew.SHAPE_T_BEZIER)
-            
-            # 设置控制点
-            for i, (x, y) in enumerate(control_points):
-                if i == 0:
-                    bezier.SetStart(pcbnew.VECTOR2I(pcbnew.FromMM(x), pcbnew.FromMM(y)))
-                elif i == 1:
-                    bezier.SetBezierC1(pcbnew.VECTOR2I(pcbnew.FromMM(x), pcbnew.FromMM(y)))
-                elif i == 2:
-                    bezier.SetBezierC2(pcbnew.VECTOR2I(pcbnew.FromMM(x), pcbnew.FromMM(y)))
-                elif i == 3:
-                    bezier.SetEnd(pcbnew.VECTOR2I(pcbnew.FromMM(x), pcbnew.FromMM(y)))
-            
-            bezier.SetWidth(pcbnew.FromMM(p["TRACK_W"]))
-            bezier.SetLayer(layer)
-            bezier.SetNet(net)
-            board.Add(bezier)
-            group.AddItem(bezier)
-            
-            # 过孔在端点（层切换点）
-            px, py = control_points[-1]
-        else:
-            # 使用直线段（原有逻辑）
-            px, py = None, None
-            for i in range(p["SEG_POINTS"] + 1):
-                t = st_rad + (ed_rad - st_rad) * i / p["SEG_POINTS"]
-                w = t * p["PERIODS"] + phase
-                r = p["R_MID"] + p["AMPL"] * math.sin(w)
-                x = r * math.cos(t)
-                y = r * math.sin(t)
 
-                if i == 0:
+def _nm(mm: float) -> int:
+    return int(round(mm * NM_PER_MM))
+
+
+def _vec(x_mm: float, y_mm: float) -> Vector2:
+    return Vector2.from_xy(_nm(x_mm), _nm(y_mm))
+
+
+def _new_id() -> base_types_pb2.KIID:
+    return base_types_pb2.KIID(value=str(uuid.uuid4()))
+
+
+def _net(name: str) -> board_types_pb2.Net:
+    proto = board_types_pb2.Net()
+    proto.name = name
+    return proto
+
+
+def make_track(p0, p1, width_mm: float, layer: int, net_name: str) -> bty.Track:
+    proto = board_types_pb2.Track()
+    proto.id.CopyFrom(_new_id())
+    proto.start.CopyFrom(_vec(*p0).proto)
+    proto.end.CopyFrom(_vec(*p1).proto)
+    proto.width.value_nm = _nm(width_mm)
+    proto.layer = layer
+    proto.net.CopyFrom(_net(net_name))
+    return bty.Track(proto=proto)
+
+
+def make_bezier(p0, c1, c2, p3, width_mm: float, layer: int, net_name: str) -> bty.BoardBezier:
+    proto = board_types_pb2.BoardGraphicShape()
+    proto.id.CopyFrom(_new_id())
+    proto.layer = layer
+    proto.net.CopyFrom(_net(net_name))
+    stroke = proto.shape.attributes.stroke
+    stroke.width.value_nm = _nm(width_mm)
+    stroke.style = enums_pb2.SLS_SOLID
+    proto.shape.attributes.fill.fill_type = base_types_pb2.GFT_UNFILLED
+    proto.shape.bezier.start.CopyFrom(_vec(*p0).proto)
+    proto.shape.bezier.control1.CopyFrom(_vec(*c1).proto)
+    proto.shape.bezier.control2.CopyFrom(_vec(*c2).proto)
+    proto.shape.bezier.end.CopyFrom(_vec(*p3).proto)
+    return bty.BoardBezier(proto=proto)
+
+
+def make_via(pos, size_mm: float, drill_mm: float, net_name: str) -> bty.Via:
+    via = bty.Via()
+    via.proto.id.CopyFrom(_new_id())
+    via.position = _vec(*pos)
+    via.type = bty.ViaType.VT_THROUGH
+    via.net = bty.Net(name=net_name)
+
+    padstack = via.padstack
+    padstack.type = bty.PST_NORMAL
+    padstack.layers = [F_CU, B_CU]
+    padstack.drill.start_layer = F_CU
+    padstack.drill.end_layer = B_CU
+    padstack.drill.shape = bty.DrillShape.DS_CIRCLE
+    padstack.drill.diameter = Vector2.from_xy(_nm(drill_mm), _nm(drill_mm))
+
+    if len(padstack.copper_layers) == 0:
+        padstack.copper_layers.append(bty.PadStackLayer())
+    layer = padstack.copper_layers[0]
+    layer.layer = F_CU
+    layer.shape = bty.PadStackShape.PSS_CIRCLE
+    layer.size = Vector2.from_xy(_nm(size_mm), _nm(size_mm))
+    return via
+
+
+def _make_group(name: str, item_ids) -> bty.Group:
+    proto = board_types_pb2.Group()
+    proto.id.CopyFrom(_new_id())
+    proto.name = name
+    for item_id in item_ids:
+        proto.items.add().CopyFrom(item_id)
+    return bty.Group(proto=proto)
+
+
+def build_coil_items(p: dict):
+    """Build all tracks/bezier shapes and vias; return (items, per_net_index)."""
+    r_mid = float(p["R_MID"])
+    ampl = float(p["AMPL"])
+    periods = max(1, int(p["PERIODS"]))
+    track_w = float(p["TRACK_W"])
+    via_size = float(p["VIA_SIZE"])
+    via_drill = float(p["VIA_DRILL"])
+    seg_points = max(1, int(p["SEG_POINTS"]))
+    use_bezier = bool(p.get("USE_BEZIER", False))
+
+    def point(t: float, phase: float):
+        w = t * periods + phase
+        r = r_mid + ampl * math.sin(w)
+        return (r * math.cos(t), r * math.sin(t))
+
+    def tangent(t: float, phase: float):
+        w = t * periods + phase
+        r = r_mid + ampl * math.sin(w)
+        dr = ampl * periods * math.cos(w)
+        dx = dr * math.cos(t) - r * math.sin(t)
+        dy = dr * math.sin(t) + r * math.cos(t)
+        norm = math.hypot(dx, dy)
+        return (dx / norm, dy / norm) if norm > 0 else (1.0, 0.0)
+
+    items = []
+    net_indices = {NET_SIN: [], NET_COS: []}
+
+    def add(item, net_name: str):
+        net_indices[net_name].append(len(items))
+        items.append(item)
+
+    def draw_coil(net_name: str, phase: float, start_layer: int):
+        layer = start_layer
+        for s in range(2 * periods):
+            st = math.pi * s / periods
+            ed = math.pi * (s + 1) / periods
+
+            if use_bezier:
+                p0 = point(st, phase)
+                p3 = point(ed, phase)
+                t0 = tangent(st, phase)
+                t1 = tangent(ed, phase)
+                length = math.hypot(p3[0] - p0[0], p3[1] - p0[1])
+                alpha = length / 3.0
+                beta = length / 3.0
+                c1 = (p0[0] + alpha * t0[0], p0[1] + alpha * t0[1])
+                c2 = (p3[0] - beta * t1[0], p3[1] - beta * t1[1])
+                add(make_bezier(p0, c1, c2, p3, track_w, layer, net_name), net_name)
+                end = p3
+            else:
+                px, py = point(st, phase)
+                for i in range(1, seg_points + 1):
+                    t = st + (ed - st) * i / seg_points
+                    x, y = point(t, phase)
+                    add(make_track((px, py), (x, y), track_w, layer, net_name), net_name)
                     px, py = x, y
-                    continue
+                end = (px, py)
 
-                tr = pcbnew.PCB_TRACK(board)
-                tr.SetStart(pcbnew.VECTOR2I(pcbnew.FromMM(px), pcbnew.FromMM(py)))
-                tr.SetEnd(pcbnew.VECTOR2I(pcbnew.FromMM(x), pcbnew.FromMM(y)))
-                tr.SetWidth(pcbnew.FromMM(p["TRACK_W"]))
-                tr.SetLayer(layer)
-                tr.SetNet(net)
-                board.Add(tr)
-                group.AddItem(tr)
-                px, py = x, y
+            # Peak/valley via at the layer transition point
+            add(make_via(end, via_size, via_drill, net_name), net_name)
+            layer = B_CU if layer == F_CU else F_CU
 
-        # 过孔在端点（层切换点）
-        via = pcbnew.PCB_VIA(board)
-        via.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(px), pcbnew.FromMM(py)))
-        via.SetWidth(pcbnew.FromMM(p["VIA_SIZE"]))
-        via.SetDrill(pcbnew.FromMM(p["VIA_DRILL"]))
-        via.SetNet(net)
-        board.Add(via)
-        group.AddItem(via)
+    # Sine on F.Cu, cosine on B.Cu: same-layer traces never cross
+    draw_coil(NET_SIN, math.pi / 2, F_CU)
+    draw_coil(NET_COS, -math.pi / 2, B_CU)
+    return items, net_indices
 
-    # 绘制完整线圈
-    def draw_coil(net, group, phase, start_layer):
-        if p.get("USE_BEZIER", False):
-            # 使用贝塞尔曲线，需要确保相邻段相切连续
-            layer = start_layer
-            # 计算所有段的所有点
-            all_points = []
-            all_tangents = []
-            for s in range(2 * p["PERIODS"]):
-                st = math.pi * s / p["PERIODS"]
-                ed = math.pi * (s + 1) / p["PERIODS"]
-                
-                # 为每一段计算起点、终点和切线
-                # 起点
-                t0 = st
-                w0 = t0 * p["PERIODS"] + phase
-                r0 = p["R_MID"] + p["AMPL"] * math.sin(w0)
-                x0 = r0 * math.cos(t0)
-                y0 = r0 * math.sin(t0)
-                
-                # 终点
-                t1 = ed
-                w1 = t1 * p["PERIODS"] + phase
-                r1 = p["R_MID"] + p["AMPL"] * math.sin(w1)
-                x1 = r1 * math.cos(t1)
-                y1 = r1 * math.sin(t1)
-                
-                # 切线方向（导数）
-                # dr/dt = AMPL * PERIODS * cos(PERIODS * t + phase)
-                dr0 = p["AMPL"] * p["PERIODS"] * math.cos(w0)
-                dx0 = dr0 * math.cos(t0) - r0 * math.sin(t0)
-                dy0 = dr0 * math.sin(t0) + r0 * math.cos(t0)
-                
-                dr1 = p["AMPL"] * p["PERIODS"] * math.cos(w1)
-                dx1 = dr1 * math.cos(t1) - r1 * math.sin(t1)
-                dy1 = dr1 * math.sin(t1) + r1 * math.cos(t1)
-                
-                # 归一化切线向量（可选，但有助于控制曲线形状）
-                norm0 = math.sqrt(dx0*dx0 + dy0*dy0)
-                norm1 = math.sqrt(dx1*dx1 + dy1*dy1)
-                if norm0 > 0:
-                    dx0, dy0 = dx0/norm0, dy0/norm0
-                if norm1 > 0:
-                    dx1, dy1 = dx1/norm1, dy1/norm1
-                
-                # 计算贝塞尔曲线控制点
-                # P0 = (x0, y0), P3 = (x1, y1)
-                # P1 = P0 + α * T0, P2 = P3 - β * T1
-                # 使用段长度的1/3作为系数
-                segment_length = math.sqrt((x1-x0)**2 + (y1-y0)**2)
-                alpha = segment_length / 3.0
-                beta = segment_length / 3.0
-                
-                # 控制点
-                p0 = (x0, y0)
-                p1 = (x0 + alpha * dx0, y0 + alpha * dy0)
-                p2 = (x1 - beta * dx1, y1 - beta * dy1)
-                p3 = (x1, y1)
-                
-                # 创建贝塞尔曲线
-                bezier = pcbnew.PCB_SHAPE(board)
-                bezier.SetShape(pcbnew.SHAPE_T_BEZIER)
-                bezier.SetStart(pcbnew.VECTOR2I(pcbnew.FromMM(p0[0]), pcbnew.FromMM(p0[1])))
-                bezier.SetBezierC1(pcbnew.VECTOR2I(pcbnew.FromMM(p1[0]), pcbnew.FromMM(p1[1])))
-                bezier.SetBezierC2(pcbnew.VECTOR2I(pcbnew.FromMM(p2[0]), pcbnew.FromMM(p2[1])))
-                bezier.SetEnd(pcbnew.VECTOR2I(pcbnew.FromMM(p3[0]), pcbnew.FromMM(p3[1])))
-                bezier.SetWidth(pcbnew.FromMM(p["TRACK_W"]))
-                bezier.SetLayer(layer)
-                bezier.SetNet(net)
-                board.Add(bezier)
-                group.AddItem(bezier)
-                
-                # 在段结束处添加过孔（层切换点）
-                via = pcbnew.PCB_VIA(board)
-                via.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(x1), pcbnew.FromMM(y1)))
-                via.SetWidth(pcbnew.FromMM(p["VIA_SIZE"]))
-                via.SetDrill(pcbnew.FromMM(p["VIA_DRILL"]))
-                via.SetNet(net)
-                board.Add(via)
-                group.AddItem(via)
-                
-                # 切换层
-                layer = pcbnew.B_Cu if layer == pcbnew.F_Cu else pcbnew.F_Cu
-        else:
-            # 使用原有直线段逻辑
-            layer = start_layer
-            for s in range(2 * p["PERIODS"]):
-                st = math.pi * s / p["PERIODS"]
-                ed = math.pi * (s + 1) / p["PERIODS"]
-                draw_seg(net, group, layer, st, ed, phase)
-                layer = pcbnew.B_Cu if layer == pcbnew.F_Cu else pcbnew.F_Cu
 
-    # 正弦顶层，余弦底层，保证同层不交叉
-    draw_coil(net_sin, g_sin, math.pi / 2, pcbnew.F_Cu)
-    draw_coil(net_cos, g_cos, -math.pi / 2, pcbnew.B_Cu)
+def generate_coils(board, p: dict) -> dict:
+    """Create SIN/COS coil items and their net groups in the open PCB editor.
 
-    pcbnew.Refresh()
+    ``board`` is a ``kipy.Board`` instance.  Returns a small summary dict.
+    """
+    items, net_indices = build_coil_items(p)
+    commit = None
+    try:
+        commit = board.begin_commit()
+    except Exception:
+        commit = None
+
+    try:
+        created = board.create_items(items)
+        if len(created) != len(items):
+            raise RuntimeError(f"IPC 创建的图元数量不符: {len(created)} != {len(items)}")
+
+        groups = []
+        for net_name, group_name in ((NET_SIN, GROUP_SIN), (NET_COS, GROUP_COS)):
+            ids = [created[i].id for i in net_indices[net_name]]
+            groups.append(_make_group(group_name, ids))
+        board.create_items(groups)
+    except Exception:
+        if commit is not None:
+            try:
+                board.drop_commit(commit)
+            except Exception:
+                pass
+        raise
+    else:
+        if commit is not None:
+            try:
+                board.push_commit(commit, "Generate inductive encoder coils")
+            except Exception:
+                pass
+
+    return {"items": len(items), "groups": len(groups)}

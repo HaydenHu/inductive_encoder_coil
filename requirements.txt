@@ -1,0 +1,8 @@
+--index-url https://pypi.tuna.tsinghua.edu.cn/simple
+--extra-index-url https://mirrors.aliyun.com/pypi/simple
+
+# kipy is bundled with KiCad 11; do NOT install kicad-python from PyPI
+protobuf>=7.35
+pynng>=0.8.2
+zstandard>=0.22
+wxPython>=4.3.0

@@ -1,0 +1,22 @@
+{
+  "$schema": "https://go.kicad.org/api/schemas/v1",
+  "identifier": "com.haydenhu.inductive-encoder-coil",
+  "name": "Inductive Encoder Coil",
+  "description": "Generate sin/cos differential coils for inductive encoders in KiCad PCB Editor (via IPC API).",
+  "runtime": {
+    "type": "python",
+    "min_version": "3.9"
+  },
+  "actions": [
+    {
+      "identifier": "inductive_encoder_coil",
+      "name": "Inductive Encoder Coil",
+      "description": "Generate sin/cos differential inductive encoder coils with automatic vias and layer staggering",
+      "show-button": true,
+      "scopes": ["pcb"],
+      "entrypoint": "inductive_encoder_action.py",
+      "icons-light": ["icons/icon_light_24.png", "icons/icon_light_48.png"],
+      "icons-dark": ["icons/icon_dark_24.png", "icons/icon_dark_48.png"]
+    }
+  ]
+}
