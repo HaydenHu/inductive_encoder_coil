@@ -184,3 +184,7 @@ def main() -> int:
     except Exception:
         _show_error("插件启动失败:\n\n" + traceback.format_exc())
         return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
